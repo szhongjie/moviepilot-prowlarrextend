@@ -1,14 +1,18 @@
 {
   "ProwlarrExtend": {
     "name": "ProwlarrExtend",
-    "description": "扩展检索以支持Prowlarr站点资源",
-    "labels": "索引器,Prowlarr",
-    "version": "3.0.1",
+    "description": "扩展检索以支持Prowlarr站点资源，并把索引器自动同步到站点管理",
+    "labels": "索引器,Prowlarr,站点管理",
+    "version": "3.1.2",
     "icon": "Prowlarr.png",
     "author": "milikii",
     "level": 1,
     "history": {
-      "v3.0.0": "v3 首版：采用插件资源源架构，聚合所选 Prowlarr 索引器，不再依赖站点桥接"
+      "v3.0.0": "v3 首版：采用插件资源源架构，聚合所选 Prowlarr 索引器，不再依赖站点桥接",
+      "v3.0.1": "修正 TorrentInfo 取错类导致的搜索 500",
+      "v3.1.0": "新增站点管理同步：立即运行一次/定时任务/启动时通过 SiteOper 把索引器自动写入 v3 站点表，支持更新、清理、事件通知与手动同步 API",
+      "v3.1.1": "桥接站点改为 JackettBridge 同款格式：prowlarr-<id>.extend 虚拟域名 + Prowlarr Newznab RSS + 前缀站点名 + pri 0，并通过 SitesHelper 注册虚拟索引器",
+      "v3.1.2": "虚拟索引器比对只比较插件自有字段，避免宿主改写 id/name/url/domain 后每轮重复注册"
     }
   },
   "SubtitleHunter": {

@@ -12,35 +12,67 @@ MoviePilot 内置的索引器只认 NexusPHP 系的国内站。Gazelle、UNIT3D�
 
 ### 怎么工作
 
-v3 不再做站点桥接，也不注册虚拟站点，SitesHelper 和站点表一概不碰。插件把自己注册成一个搜索来源：MP 搜索时带着空 site 调过来，插件拿当前选中的索引器向 Prowlarr 发一次聚合请求，多个 `indexerIds` 一起传，把结果转成 `TorrentInfo` 返回。索引器名保留真名，所以在 MP 里看到的是 BeyondHD、PassThePopcorn，而不是一堆虚拟站。
+v3 的搜索走「插件资源源」：MP 搜索时带着空 site 调过来，插件拿当前选中的索引器向 Prowlarr 发一次聚合请求，多个 `indexerIds` 一起传，把结果转成 `TorrentInfo` 返回。索引器名保留真名，所以在 MP 里看到的是 BeyondHD、PassThePopcorn，而不是一堆虚拟站。v3 的站点搜索只分派给系统模块，插件不会去劫持站点搜索路径。
+
+在此之外，插件会把索引器**镜像到 v3 的站点管理**：配好地址与 Key、打开「立即运行一次」保存后，当前选中的（留空即全部）可用 Torrent 索引器会自动出现在 MoviePilot → 设置 → 站点管理里。v3 的站点索引目录是编译型只读资源，没有 `SitesHelper.add_indexer`，所以这里走的是宿主提供给插件的数据访问入口 `app.db.oper.site.SiteOper`，直接维护站点表，并在写入成功后发 `site.updated` 事件让宿主刷新缓存。细节见下一节。
 
 几个细节：
 
 - 只搜启用、支持搜索、协议是 Torrent 的索引器。
 - 整轮搜索共用一个总超时（默认 30 秒），拉目录和聚合检索都算在里面。
 - 去重按「索引器 ID + guid」，guid 缺失时用下载链接；不同索引器的同名结果各自保留。
-- 定时任务只刷新索引器目录，默认每天零点 `0 0 * * *`；刷新失败就保留上一次成功的快照。
+- 立即运行一次、cron（默认每天零点 `0 0 * * *`）、插件启动加载，都会刷新目录并同步站点管理；刷新失败就保留上一次成功的快照，绝不动站点。
 - 结果带大小、做种数、发布时间、IMDb、分类和促销倍率；分页每页 100 条，页码按 offset 换算。
 - 宿主同步和异步两种搜索入口都支持。
 - 搜不到东西是正常结果，不当成错误；真要报错会带类别和 HTTP 状态码。
 - 错误分类型记录：认证、限流、5xx、网络、超时各有标记，日志里的 API Key 会打码。
 
-从 v2 升上来的话，之前桥接出来的虚拟站点不会自动清掉，想干净就手动删一下。
+### 站点管理同步
 
-前置条件就一条：Prowlarr 里的索引器先配好、能正常搜。剩下的只是填地址和 Key。连接测试 `GET /api/v1/plugin/ProwlarrExtend/test`，运行状态 `GET /api/v1/plugin/ProwlarrExtend/status`。
+1. Prowlarr 里先配好索引器（启用、支持搜索、协议 Torrent）。
+2. 插件里填 Prowlarr 地址、Api Key，勾选「启用插件」和「同步到站点管理」（默认开），打开「立即运行一次」保存。
+3. 保存时同步执行：拉取 `/api/v1/indexer` → 过滤出可用索引器 → 按域名比对站点表 → 新增/更新/清理 → 通过 `SitesHelper.add_indexer` 注册虚拟索引器 → 发 `site.updated` 事件。刷新站点管理页面即可看到。
+
+写入的站点记录与 **JackettBridge 同款格式**（3.1.1 起）：
+
+- 站点名默认 `ProwlarrExtend-<索引器真名>`（对应 `jackettBridge-*`），域名一律用虚拟域名 `prowlarr-<id>.extend`，站点地址 `https://prowlarr-<id>.extend/`，真实站点地址只记录在 `note.tracker_url`。
+- `rss` 指向 Prowlarr 的 Torznab/Newznab 兼容端点：`<host>/api/v1/indexer/<id>/newznab?apikey=<key>&t=search&q=&cat=2000,3000,5000&limit=100`，返回标准 RSS XML，与 Jackett 的 `/api/v2.0/indexers/<id>/results/torznab/api` 对应；站点管理编辑弹窗里的 RSS 地址框因此可直接用。
+- 同时按 JackettBridge 的结构注册虚拟索引器（`parser`/`plugin`、`category`、`search={}` 等）。宿主蜘蛛会跳过虚拟域名，检索仍由插件资源源通道提供，站点资源/浏览才能正确归属。
+- `note` 里带 `managed_by=ProwlarrExtend`、`managed_instance`、`indexer_id`、`privacy`、`source=prowlarr`、`tracker_url`，插件只修改/删除带这个标记的站点；**同域名已存在用户自有站点时跳过，绝不覆盖**。
+- 优先级默认 0、`timeout=5`、`is_active=True`（与 Jackett 一致）。站点表不写 Cookie / apikey 字段，Api Key 只在 `rss` 链接里（与 JackettBridge 相同）。
+- 目录刷新成功才会清理失效的托管站点；Prowlarr 连不上时保留现状。v2 遗留的 `*.prowlarr.extend` 虚拟站点可用「清理 v2 残留站点」额外清除。
+- 写入/更新/删除任一发生后发 `EventType.SiteUpdated`；如宿主未提供 `SiteOper`，同步会安全跳过并在插件详情页与 `/status` 里给出原因。
+
+注意：v3 的站点搜索只走系统模块，桥接站点主要用于站点管理展示、站点选择与其它按站点组织的流程；**实际检索仍由插件资源源聚合 Prowlarr 完成**。因此「加入搜索站点范围」（`IndexerSites`）默认关闭，一般不需要开。
+
+从 v2 升上来的话，之前桥接出来的带 `managed_by` 标记的虚拟站点会在下一次成功同步时被更新或清理。
+
+前置条件就一条：Prowlarr 里的索引器先配好、能正常搜，宿主为 MoviePilot v3。剩下的只是填地址和 Key。接口都走 MoviePilot 的 API Key 鉴权：
+
+| 路径 | 方法 | 作用 |
+|------|------|------|
+| `/api/v1/plugin/ProwlarrExtend/test` | GET | 只读连接探测 |
+| `/api/v1/plugin/ProwlarrExtend/status` | GET | 运行状态，含 `site_sync` 与 `site_domains` |
+| `/api/v1/plugin/ProwlarrExtend/sync` | POST | 手动刷新目录并同步站点管理 |
 
 配置项：
 
 | 参数 | 说明 |
 |------|------|
 | 启用插件 | 总开关 |
-| 使用代理服务器 | 走 MoviePilot 配置的代理访问 Prowlarr |
-| 立即运行一次 | 打开即刷新一次索引器目录，不等 cron |
+| 使用代理服务器 | 走 MoviePilot 配置的代理访问 Prowlarr，并写入桥接站点的 proxy 标记 |
+| 立即运行一次 | 打开即刷新目录并同步站点管理，不等 cron |
+| 同步到站点管理 | 默认开；把选中索引器写入 v3 站点表 |
+| 清理失效站点 | 默认开；只删带 `managed_by` 标记的失效站点 |
+| 加入搜索站点范围 | 默认关；把桥接站点并入 `IndexerSites`，v3 下通常不需要 |
+| 清理 v2 残留站点 | 默认关；额外清理 `*.prowlarr.extend` 旧域名站点 |
+| 站点名前缀 | 默认 `ProwlarrExtend-`，与 `jackettBridge-` 对应 |
+| 站点优先级 | 默认 0，数值越小越靠前；3.1.0 的旧默认值 999 会自动迁移 |
 | 更新周期 | 5 位 cron，默认 `0 0 * * *`；旧的错误表达式会自动迁移 |
 | Prowlarr 地址 | 如 `http://prowlarr:9696`；https 要带前缀 |
 | Api Key | 在 Prowlarr → Settings → General → Security 里取 |
 | 搜索超时（秒） | 整轮搜索总超时，含目录获取与聚合检索，5–120，默认 30 |
-| 桥接索引器 | 多选限定搜索范围，**留空=全部**；先「立即运行一次」拉列表 |
+| 桥接索引器 | 多选限定搜索与站点同步范围，**留空=全部**；先「立即运行一次」拉列表 |
 
 ## SubtitleHunter
 
@@ -130,9 +162,35 @@ SubtitleHunter 接管入库完成（`transfer.complete`）那一刻，对整理�
 
 v3 版在 MoviePilot v3.1.9 上实机验过。还在 v2 上跑的话，装 `plugins.v2/` 对应的版本，配置项和用法基本一致。
 
+### 本地安装（不走 GitHub 仓库）
+
+可以。v3 宿主原生支持本地插件仓：运行时设置 `PLUGIN_LOCAL_REPO_PATHS`（环境变量 / `app.env` 里同名，多个目录用逗号分隔，相对路径相对 `ROOT_PATH`）指向本地仓根目录，`VERSION_FLAG` 固定为 `v3`，所以扫描的是 `package.v3.json` + `plugins.v3/<插件ID小写>/`。
+
+目录约定（本仓库已按此结构打好 `moviepilot-v3-local-repo.zip`）：
+
+```
+local-repo/
+├── package.v3.json                  # 索引，key 为 ProwlarrExtend
+└── plugins.v3/prowlarrextend/       # 必须小写
+    ├── __init__.py
+    ├── client.py
+    ├── mapping.py
+    ├── selection.py
+    └── sitesync.py
+```
+
+步骤：
+
+1. 解压后把 `local-repo/` 内的内容放到容器可读目录，例如 `/config/local-plugins/package.v3.json`（Docker 建议直接挂载该目录）。注意 `PLUGIN_LOCAL_REPO_PATHS` 必须指向**含 `package.v3.json` 的那一层**。
+2. 加环境变量 `PLUGIN_LOCAL_REPO_PATHS=/config/local-plugins`，重启 MoviePilot。
+3. 到 设置 → 插件 → 插件市场，会出现本地候选 **ProwlarrExtend 3.1.2**，点安装即可；也可以直接调 `GET /api/v1/plugin/install/ProwlarrExtend`（不传 `repo_url` 时宿主会自动纳入本地候选并参与版本比较）。安装过程是把上述目录复制到 `ROOT_PATH/app/plugins/prowlarrextend/`，不访问外网。
+4. 想改代码即时生效，再开 `PLUGIN_AUTO_RELOAD=true`（或 `DEV=true`），文件监控会把本地仓变更热同步到已安装插件并重载。
+
+调试时也可以手工把 5 个 `.py` 直接放进 `/app/app/plugins/prowlarrextend/` 再调 `/api/v1/plugin/reload/ProwlarrExtend`，但 v3 有插件身份与载荷收据记录，绕过安装流程不会建立来源绑定，正式部署仍建议走上面的本地仓。
+
 ## 版本
 
-- ProwlarrExtend v3.0.1：v3 换成插件资源源架构，聚合所选索引器，不再桥接站点；3.0.1 修正 `TorrentInfo` 取错类导致的搜索 500。
+- ProwlarrExtend v3.1.2：虚拟索引器改为按插件自有字段比对，宿主改写条目后不再每轮重复注册。v3.1.1 保留 v3 插件资源源聚合检索；站点管理同步改为 JackettBridge 同款格式（虚拟域名 + Prowlarr Newznab RSS + `SitesHelper` 虚拟索引器 + pri 0），支持增量更新、安全清理、事件通知与 `/sync` 手动接口。v3.1.0 首版用真实域名建站点，宿主无法按站点资源消费，升级后旧托管站点会在下一次成功同步时被自动替换。v3.0.1 曾修正 `TorrentInfo` 取错类导致的搜索 500。
 - SubtitleHunter v3.0.0：自 v2.19 整体移植，配置和工作流不变，主要修字幕正确性——SRT 坏块不再静默丢条、逐条译文校验、标签保全、失败不覆盖原文件、重试分类加阶段预算。
 
 完整历史看 [`package.v3.json`](./package.v3.json)（v2 版看 [`package.v2.json`](./package.v2.json)）。
