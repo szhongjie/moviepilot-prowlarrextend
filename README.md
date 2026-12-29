@@ -1,5 +1,5 @@
 # MoviePilot-ProwlarrExtend & SubtitleHunter
-MoviePilot-ProwlarrExtend 基于原作者基础上做了适当调整：原作者更新了支持mpv3后的版本，prowlarr索引器不会自动添加进站点管理，而本分支恢复了插件安装后mp的站点管理会自动添加prowlarr索引器。
+MoviePilot-ProwlarrExtend 基于原作者基础上做了适当调整：原作者更新支持mpv3的版本，新版不会在mp站点管理自动添加prowlarr索引器，而本分支恢复了自动添加prowlarr索引器到mp站点管理。
 
 
 
